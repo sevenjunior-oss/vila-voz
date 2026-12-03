@@ -60,6 +60,17 @@ select.mini{max-width:150px;background:var(--vidro);appearance:none;-webkit-appe
 .tela h2{margin:0;color:var(--ouro);font-size:22px}
 .tela p{margin:0;color:var(--texto-2);max-width:320px}
 .tela input{background:#000;border:1px solid var(--fio);border-radius:10px;padding:10px 12px;text-align:center;font-size:18px;letter-spacing:.12em}
+#vivo-ir{display:block;width:100%;margin:0 0 12px;min-height:52px;font-size:17px}
+#vivo{display:grid;justify-items:center;gap:10px;padding:4px 0 2px}
+#vivo-orbe{width:132px;height:132px;border-radius:50%;border:2px solid var(--acento);display:grid;place-items:center;text-align:center;padding:10px;
+  background:radial-gradient(circle at 50% 40%,#1b2232,#0a0e16);color:var(--texto);font-weight:700;font-size:15px;letter-spacing:.03em}
+#vivo-orbe.fala{box-shadow:0 0 0 6px color-mix(in srgb,var(--acento) 25%,transparent),0 0 34px var(--acento)}
+#vivo-orbe.ouve{border-color:var(--ok);box-shadow:0 0 0 6px rgba(95,214,138,.16)}
+#vivo-tempo{color:var(--texto-2);font-size:14px;font-variant-numeric:tabular-nums;margin:0;text-align:center}
+#vivo .acoes{justify-content:center}
+#vivo .botao{min-height:48px;min-width:132px}
+@media (prefers-reduced-motion:no-preference){#vivo-orbe{transition:box-shadow .25s,border-color .25s}#vivo-orbe.fala{animation:vv-pulso 1.6s ease-in-out infinite}}
+@keyframes vv-pulso{50%{transform:scale(1.05)}}
 @media (prefers-reduced-motion:no-preference){#falar{transition:transform .12s,background .12s,border-color .12s}}
 </style>
 </head>
@@ -93,6 +104,12 @@ select.mini{max-width:150px;background:var(--vidro);appearance:none;-webkit-appe
     </div>
   </div>
   <p class="estado" id="estado"></p>
+  <button class="botao" id="vivo-ir" type="button">Conversar ao vivo</button>
+  <div id="vivo" hidden>
+    <div id="vivo-orbe" role="status" aria-live="polite">Conectando…</div>
+    <p id="vivo-tempo"></p>
+    <div class="acoes"><button class="botao quieto" id="vivo-mudo" type="button" aria-pressed="false">Silenciar microfone</button><button class="botao" id="vivo-fim" type="button">Encerrar</button></div>
+  </div>
   <button id="falar" type="button" aria-label="Segure para falar">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
     <span id="falar-txt">SEGURE</span>
@@ -119,7 +136,7 @@ async function chamar(op,corpo,json=true){
   return r;}
 
 /* ---------- agentes e conversa ---------- */
-function pintarAgentes(){const n=$("#agentes");n.innerHTML="";AGENTES.forEach(([id,nome,cor])=>{const b=document.createElement("button");b.type="button";b.textContent=nome;b.style.setProperty("--acento",cor);b.setAttribute("aria-pressed",id===agente);b.onclick=()=>{agente=id;guarda.set("vv-agente",id);pintarAgentes();pintarLog();};n.appendChild(b);});
+function pintarAgentes(){const n=$("#agentes");n.innerHTML="";AGENTES.forEach(([id,nome,cor])=>{const b=document.createElement("button");b.type="button";b.textContent=nome;b.style.setProperty("--acento",cor);b.setAttribute("aria-pressed",id===agente);b.onclick=()=>{if(typeof VIVO!=="undefined"&&VIVO.on&&id!==agente)encerrarVivo("Conversa encerrada para trocar de agente.");agente=id;guarda.set("vv-agente",id);pintarAgentes();pintarLog();};n.appendChild(b);});
   document.documentElement.style.setProperty("--acento",(AGENTES.find(a=>a[0]===agente)||AGENTES[0])[2]);}
 function log(){return hist[agente]=hist[agente]||[];}
 function salvar(){Object.keys(hist).forEach(k=>{hist[k]=hist[k].slice(-30);});guarda.set("vv-hist",hist);}
@@ -274,6 +291,74 @@ $("#ativar").onclick=()=>{try{speechSynthesis.cancel();escolherVoz();const u=new
   try{MAOS.ctx=new (window.AudioContext||window.webkitAudioContext)();MAOS.ctx.resume();}catch(e){}$("#tela-ativar").hidden=true;
   if(guarda.get("vv-modo","maos")==="maos")ligarMaos();else desligarMaos();};
 $("#modo").onclick=()=>{calar();if(MAOS.ligado)desligarMaos();else ligarMaos();};
+
+/* ---------- ao vivo: conversa em tempo real (OpenAI Realtime por WebRTC) ---------- */
+const RT="https://qynjuiwexgvyfczgpnnc.supabase.co/functions/v1/vila-realtime";
+const VIVO={on:false,pc:null,dc:null,mic:null,som:null,ag:null,bat:null,rel:null,rest:0,teto:600,marca:0,parcial:"",posU:null,trava:null,custo:0};
+const PRECO={ae:10,aec:.3,te:.6,tec:.06,as:20,ts:2.4}; /* US$ por 1M de tokens, gpt-realtime-2.1-mini (dez/2026) */
+const mmss=s=>{s=Math.max(0,Math.round(s));return Math.floor(s/60)+":"+String(s%60).padStart(2,"0");};
+const erroVivo=c=>({pin:"Código de acesso errado.",teto:"O teto de 10 minutos de hoje já foi usado. Amanhã libera de novo.",chave_sem_permissao:"A chave da OpenAI não tem permissão de tempo real.",sem_credito:"A OpenAI recusou: crédito esgotado ou limite atingido.",sem_chave_openai:"Falta a chave da OpenAI no Supabase.",openai:"A OpenAI não aceitou abrir a conversa.",mic:"Sem acesso ao microfone. Libere o microfone para esta página nos Ajustes.",rede:"A conexão ao vivo não fechou. Confira a internet e tente de novo."})[c]||"Não consegui abrir a conversa ao vivo agora.";
+async function rt(op,corpo){const r=await fetch(RT+"?op="+op,{method:"POST",headers:{"x-vila-pin":pin,"Content-Type":"application/json"},body:JSON.stringify(corpo||{})});let d={};try{d=await r.json();}catch(e){}
+  if(!r.ok){if(d.erro==="pin"){pin="";guarda.set("vv-pin","");mostrarPin("Código de acesso errado.");}throw Object.assign(new Error(d.erro||String(r.status)),{codigo:d.erro||"rede"});}return d;}
+function orbe(t,cls){const o=$("#vivo-orbe");if(o.textContent!==t)o.textContent=t;o.className=cls||"";}
+function pintarTempo(){const gasto=VIVO.marca?(Date.now()-VIVO.marca)/1000:0;const r=Math.max(0,VIVO.rest-gasto);
+  $("#vivo-tempo").textContent="Restam "+mmss(r)+" de "+mmss(VIVO.teto)+" hoje"+(VIVO.custo>0?" · cerca de US$ "+VIVO.custo.toFixed(2).replace(".",",")+" nesta conversa":"");
+  if(VIVO.on&&r<=0)encerrarVivo("Teto de 10 minutos de hoje atingido. Amanhã libera de novo.");}
+function telaVivo(on){$("#vivo").hidden=!on;$("#vivo-ir").hidden=on;botao.hidden=on;$("#dica").hidden=on;$("#modo").hidden=on;$("#testar").hidden=on;$("#vozes").hidden=on;if(on)$("#rascunho").hidden=true;}
+function enviarRT(o){try{if(VIVO.dc&&VIVO.dc.readyState==="open")VIVO.dc.send(JSON.stringify(o));}catch(e){}}
+async function iniciarVivo(){if(VIVO.on||VIVO.abrindo)return;VIVO.abrindo=true;calar();if(MAOS.ligado)desligarMaos();
+  VIVO.ag=agente;VIVO.custo=0;VIVO.parcial="";VIVO.posU=null;telaVivo(true);orbe("Conectando…");$("#vivo-tempo").textContent="";estado("");
+  try{
+    try{VIVO.mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});}catch(e){throw Object.assign(new Error("mic"),{codigo:"mic"});}
+    const d=await rt("sessao",{agente:VIVO.ag});VIVO.rest=d.restante;VIVO.teto=d.teto||600;
+    const pc=VIVO.pc=new RTCPeerConnection();
+    const som=VIVO.som=document.createElement("audio");som.autoplay=true;som.setAttribute("playsinline","");document.body.appendChild(som);
+    pc.ontrack=e=>{som.srcObject=e.streams[0];const p=som.play();if(p&&p.catch)p.catch(()=>{});};
+    VIVO.mic.getTracks().forEach(t=>pc.addTrack(t,VIVO.mic));
+    const dc=VIVO.dc=pc.createDataChannel("oai-events");dc.onmessage=e=>{let ev;try{ev=JSON.parse(e.data);}catch(x){return;}try{eventoVivo(ev);}catch(x){}};
+    pc.onconnectionstatechange=()=>{const s=pc.connectionState;if(s==="connected")ligadoVivo();else if(VIVO.on&&(s==="failed"||s==="closed"))encerrarVivo("A conexão ao vivo caiu.");
+      else if(VIVO.on&&s==="disconnected")setTimeout(()=>{if(VIVO.on&&VIVO.pc===pc&&pc.connectionState==="disconnected")encerrarVivo("A conexão ao vivo caiu.");},6000);};
+    const oferta=await pc.createOffer();await pc.setLocalDescription(oferta);
+    let r;try{r=await fetch("https://api.openai.com/v1/realtime/calls",{method:"POST",headers:{Authorization:"Bearer "+d.credencial,"Content-Type":"application/sdp"},body:oferta.sdp});}catch(e){throw Object.assign(new Error("rede"),{codigo:"rede"});}
+    if(!r.ok)throw Object.assign(new Error("openai"),{codigo:r.status===401||r.status===403?"chave_sem_permissao":r.status===429?"sem_credito":"openai"});
+    await pc.setRemoteDescription({type:"answer",sdp:await r.text()});
+    VIVO.on=true;VIVO.abrindo=false;setTimeout(()=>{if(VIVO.on&&VIVO.pc===pc&&pc.connectionState!=="connected")encerrarVivo(erroVivo("rede"));},15000);
+  }catch(e){VIVO.abrindo=false;fecharVivo();telaVivo(false);estado(erroVivo(e.codigo),true);}}
+function ligadoVivo(){if(VIVO.marca)return;VIVO.marca=Date.now();orbe("Pode falar","ouve");pintarTempo();
+  VIVO.rel=setInterval(pintarTempo,1000);
+  VIVO.bat=setInterval(async()=>{const seg=Math.min(30,Math.round((Date.now()-VIVO.marca)/1000));if(seg<1)return;VIVO.marca=Date.now();VIVO.rest=Math.max(0,VIVO.rest-seg);
+    try{const d=await rt("uso",{segundos:seg});VIVO.rest=d.restante;}catch(e){}},15000);
+  try{if(navigator.wakeLock)navigator.wakeLock.request("screen").then(w=>{VIVO.trava=w;}).catch(()=>{});}catch(e){}}
+function fecharVivo(){clearInterval(VIVO.bat);clearInterval(VIVO.rel);VIVO.bat=VIVO.rel=null;
+  try{VIVO.dc&&VIVO.dc.close();}catch(e){}try{VIVO.pc&&VIVO.pc.close();}catch(e){}parar(VIVO.mic);
+  if(VIVO.som){try{VIVO.som.srcObject=null;VIVO.som.remove();}catch(e){}}try{VIVO.trava&&VIVO.trava.release();}catch(e){}
+  VIVO.pc=VIVO.dc=VIVO.mic=VIVO.som=VIVO.trava=null;VIVO.on=false;}
+function encerrarVivo(msg){if(!VIVO.on&&!VIVO.pc)return;const seg=VIVO.marca?Math.min(30,Math.round((Date.now()-VIVO.marca)/1000)):0;VIVO.marca=0;
+  if(VIVO.parcial.trim()){const h=hist[VIVO.ag]=hist[VIVO.ag]||[];h.push({role:"assistant",content:VIVO.parcial.trim()});VIVO.parcial="";}
+  fecharVivo();telaVivo(false);$("#vivo-mudo").setAttribute("aria-pressed","false");$("#vivo-mudo").textContent="Silenciar microfone";salvar();pintarLog();
+  estado(msg||"Conversa ao vivo encerrada.",/caiu|n[ãa]o/i.test(msg||""));if(seg>0)rt("uso",{segundos:seg}).catch(()=>{});}
+function eventoVivo(ev){const h=hist[VIVO.ag]=hist[VIVO.ag]||[],nome=NOME[VIVO.ag],t=ev.type||"";
+  if(t==="input_audio_buffer.speech_started"){orbe("Ouvindo…","ouve");return;}
+  if(t==="input_audio_buffer.speech_stopped"){VIVO.posU=h.length;orbe(nome+" pensando…");return;}
+  if(t==="conversation.item.input_audio_transcription.completed"){const tx=String(ev.transcript||"").trim();if(tx){const i=VIVO.posU==null?h.length:Math.min(VIVO.posU,h.length);h.splice(i,0,{role:"user",content:tx});VIVO.posU=null;salvar();pintarLog();previa();}return;}
+  if(t==="output_audio_buffer.started"){orbe(nome+" falando","fala");return;}
+  if(t==="output_audio_buffer.stopped"||t==="output_audio_buffer.cleared"){orbe("Pode falar","ouve");return;}
+  if(t==="response.output_audio_transcript.delta"||t==="response.audio_transcript.delta"){VIVO.parcial+=ev.delta||"";previa();return;}
+  if(t==="response.output_audio_transcript.done"||t==="response.audio_transcript.done"){const tx=String(ev.transcript||VIVO.parcial||"").trim();VIVO.parcial="";if(tx){h.push({role:"assistant",content:tx});salvar();}pintarLog();return;}
+  if(t==="response.function_call_arguments.done"&&ev.name==="enviar_ordem"){ordemVivo(ev);return;}
+  if(t==="response.done"){const u=ev.response&&ev.response.usage;if(u){const e=u.input_token_details||{},c=e.cached_tokens_details||{},s=u.output_token_details||{};
+      const ae=e.audio_tokens||0,te=e.text_tokens||0,ac=c.audio_tokens||0,tc=c.text_tokens||0;
+      VIVO.custo+=((ae-ac)*PRECO.ae+ac*PRECO.aec+(te-tc)*PRECO.te+tc*PRECO.tec+(s.audio_tokens||0)*PRECO.as+(s.text_tokens||0)*PRECO.ts)/1e6;}return;}
+  if(t==="error"){const m=String(ev.error&&ev.error.message||"").slice(0,120);estado("A OpenAI avisou um erro"+(m?": "+m:"."),true);}}
+function previa(){if(!VIVO.parcial.trim())return;const l=$("#log");let p=l.querySelector(".bolha.previa");if(!p){p=document.createElement("p");p.className="bolha ag previa";l.appendChild(p);}p.textContent=VIVO.parcial.trim();l.scrollTop=l.scrollHeight;}
+async function ordemVivo(ev){let texto="";try{texto=String(JSON.parse(ev.arguments||"{}").texto||"").trim();}catch(e){}
+  let ok=false;if(texto){const m={role:"ordem",agente:VIVO.ag,content:texto};(hist[VIVO.ag]=hist[VIVO.ag]||[]).push(m);salvar();pintarLog();ok=await mandarOrdem(m);}
+  enviarRT({type:"conversation.item.create",item:{type:"function_call_output",call_id:ev.call_id,output:JSON.stringify(ok?{ok:true,resultado:"Ordem gravada na linha direta da Vila."}:{ok:false,resultado:texto?"A linha direta não aceitou a ordem agora.":"Ordem vazia, nada foi gravado."})}});
+  enviarRT({type:"response.create"});}
+$("#vivo-ir").onclick=iniciarVivo;
+$("#vivo-fim").onclick=()=>encerrarVivo("Conversa ao vivo encerrada.");
+$("#vivo-mudo").onclick=()=>{const b=$("#vivo-mudo"),mudo=b.getAttribute("aria-pressed")!=="true";if(VIVO.mic)VIVO.mic.getAudioTracks().forEach(t=>{t.enabled=!mudo;});b.setAttribute("aria-pressed",mudo?"true":"false");b.textContent=mudo?"Reativar microfone":"Silenciar microfone";orbe(mudo?"Microfone silenciado":"Pode falar",mudo?"":"ouve");};
+document.addEventListener("visibilitychange",()=>{if(document.hidden&&VIVO.on)encerrarVivo("Conversa encerrada porque o app saiu da tela.");});
 
 pintarAgentes();pintarLog();if(pin)acompanhar();
 if(!pin)mostrarPin();else $("#tela-ativar").hidden=false;
