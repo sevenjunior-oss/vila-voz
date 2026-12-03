@@ -307,7 +307,7 @@ function pintarTempo(){const gasto=VIVO.marca?(Date.now()-VIVO.marca)/1000:0;con
 function telaVivo(on){$("#vivo").hidden=!on;$("#vivo-ir").hidden=on;botao.hidden=on;$("#dica").hidden=on;$("#modo").hidden=on;$("#testar").hidden=on;$("#vozes").hidden=on;if(on)$("#rascunho").hidden=true;}
 function enviarRT(o){try{if(VIVO.dc&&VIVO.dc.readyState==="open")VIVO.dc.send(JSON.stringify(o));}catch(e){}}
 async function iniciarVivo(){if(VIVO.on||VIVO.abrindo)return;VIVO.abrindo=true;calar();if(MAOS.ligado)desligarMaos();
-  VIVO.ag=agente;VIVO.custo=0;VIVO.parcial="";VIVO.posU=null;telaVivo(true);orbe("Conectando…");$("#vivo-tempo").textContent="";estado("");
+  VIVO.ag=agente;VIVO.custo=0;VIVO.parcial="";VIVO.posU=null;VIVO.ini=(hist[agente]||[]).length;telaVivo(true);orbe("Conectando…");$("#vivo-tempo").textContent="";estado("");
   try{
     try{VIVO.mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});}catch(e){throw Object.assign(new Error("mic"),{codigo:"mic"});}
     const d=await rt("sessao",{agente:VIVO.ag});VIVO.rest=d.restante;VIVO.teto=d.teto||600;
@@ -335,16 +335,21 @@ function fecharVivo(){clearInterval(VIVO.bat);clearInterval(VIVO.rel);VIVO.bat=V
   VIVO.pc=VIVO.dc=VIVO.mic=VIVO.som=VIVO.trava=null;VIVO.on=false;}
 function encerrarVivo(msg){if(!VIVO.on&&!VIVO.pc)return;const seg=VIVO.marca?Math.min(30,Math.round((Date.now()-VIVO.marca)/1000)):0;VIVO.marca=0;
   if(VIVO.parcial.trim()){const h=hist[VIVO.ag]=hist[VIVO.ag]||[];h.push({role:"assistant",content:VIVO.parcial.trim()});VIVO.parcial="";}
-  fecharVivo();telaVivo(false);$("#vivo-mudo").setAttribute("aria-pressed","false");$("#vivo-mudo").textContent="Silenciar microfone";salvar();pintarLog();
+  registrarVivo();fecharVivo();telaVivo(false);$("#vivo-mudo").setAttribute("aria-pressed","false");$("#vivo-mudo").textContent="Silenciar microfone";salvar();pintarLog();
   estado(msg||"Conversa ao vivo encerrada.",/caiu|n[ãa]o/i.test(msg||""));if(seg>0)rt("uso",{segundos:seg}).catch(()=>{});}
+/* 03/12: a conversa por voz vai para o chat da Vila do agente (a Vila importa quando estiver aberta). */
+function registrarVivo(){try{const h=(hist[VIVO.ag]||[]).slice(VIVO.ini||0);const agora=new Date().toISOString();
+  const msgs=h.map(m=>m.role==="user"?{r:"u",t:m.content,ts:m.ts||agora}:m.role==="assistant"?{r:"a",t:m.content,ts:m.ts||agora}:m.role==="ordem"?{r:"a",t:"Ordem "+(m.enviada?"enviada":"não enviada")+" à Vila: "+m.content,ts:m.enviadaEm||agora}:null).filter(x=>x&&x.t&&x.t.trim()).slice(-60);
+  if(!msgs.length)return;
+  fetch(RT+"?op=registrar",{method:"POST",keepalive:true,headers:{"x-vila-pin":pin,"Content-Type":"application/json"},body:JSON.stringify({agente:VIVO.ag,msgs}).slice(0,60000)}).catch(()=>{});}catch(e){}}
 function eventoVivo(ev){const h=hist[VIVO.ag]=hist[VIVO.ag]||[],nome=NOME[VIVO.ag],t=ev.type||"";
   if(t==="input_audio_buffer.speech_started"){orbe("Ouvindo…","ouve");return;}
   if(t==="input_audio_buffer.speech_stopped"){VIVO.posU=h.length;orbe(nome+" pensando…");return;}
-  if(t==="conversation.item.input_audio_transcription.completed"){const tx=String(ev.transcript||"").trim();if(tx){const i=VIVO.posU==null?h.length:Math.min(VIVO.posU,h.length);h.splice(i,0,{role:"user",content:tx});VIVO.posU=null;salvar();pintarLog();previa();}return;}
+  if(t==="conversation.item.input_audio_transcription.completed"){const tx=String(ev.transcript||"").trim();if(tx){const i=VIVO.posU==null?h.length:Math.min(VIVO.posU,h.length);h.splice(i,0,{role:"user",content:tx,ts:new Date().toISOString()});VIVO.posU=null;salvar();pintarLog();previa();}return;}
   if(t==="output_audio_buffer.started"){orbe(nome+" falando","fala");return;}
   if(t==="output_audio_buffer.stopped"||t==="output_audio_buffer.cleared"){orbe("Pode falar","ouve");return;}
   if(t==="response.output_audio_transcript.delta"||t==="response.audio_transcript.delta"){VIVO.parcial+=ev.delta||"";previa();return;}
-  if(t==="response.output_audio_transcript.done"||t==="response.audio_transcript.done"){const tx=String(ev.transcript||VIVO.parcial||"").trim();VIVO.parcial="";if(tx){h.push({role:"assistant",content:tx});salvar();}pintarLog();return;}
+  if(t==="response.output_audio_transcript.done"||t==="response.audio_transcript.done"){const tx=String(ev.transcript||VIVO.parcial||"").trim();VIVO.parcial="";if(tx){h.push({role:"assistant",content:tx,ts:new Date().toISOString()});salvar();}pintarLog();return;}
   if(t==="response.function_call_arguments.done"&&ev.name==="enviar_ordem"){ordemVivo(ev);return;}
   if(t==="response.done"){const u=ev.response&&ev.response.usage;if(u){const e=u.input_token_details||{},c=e.cached_tokens_details||{},s=u.output_token_details||{};
       const ae=e.audio_tokens||0,te=e.text_tokens||0,ac=c.audio_tokens||0,tc=c.text_tokens||0;
